@@ -5,7 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Build
+import android.provider.MediaStore
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -201,6 +201,7 @@ fun FilmScreen(
                 exporting = export.running,
                 exportText = export.progressText,
                 progress = export.progress,
+                locationSource = sourceUri,
                 onStartExport = { vm.save { } },
             )
         },
@@ -664,20 +665,26 @@ internal fun BackgroundFilmSaveFooter(
     exporting: Boolean,
     exportText: String?,
     progress: Float,
+    locationSource: Uri? = null,
     onStartExport: () -> Unit,
 ) {
     val context = LocalContext.current
     val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
+        ActivityResultContracts.RequestMultiplePermissions(),
     ) { onStartExport() }
     FilmSaveFooter(enabled, exporting, exportText, progress) {
-        val needPerm = Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(
-                context, Manifest.permission.POST_NOTIFICATIONS,
-            ) != PackageManager.PERMISSION_GRANTED
-        // 通知权限只影响"能不能看到进度"，拒绝也照常导出
-        if (needPerm) {
-            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        val permissions = buildList {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) add(Manifest.permission.POST_NOTIFICATIONS)
+            if (locationSource?.authority == MediaStore.AUTHORITY &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_MEDIA_LOCATION) !=
+                PackageManager.PERMISSION_GRANTED
+            ) add(Manifest.permission.ACCESS_MEDIA_LOCATION)
+        }
+        // 权限拒绝时仍导出系统允许读取的信息。
+        if (permissions.isNotEmpty()) {
+            launcher.launch(permissions.toTypedArray())
         } else {
             ensureBatteryExempt(context)
             onStartExport()

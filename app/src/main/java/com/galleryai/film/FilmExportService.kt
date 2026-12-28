@@ -10,7 +10,6 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
-import com.galleryai.composition.util.ImageUtils
 import com.galleryai.dcp.DcpCatalog
 import com.galleryai.dcp.DcpParser
 import com.galleryai.jtl.JcamExport
@@ -238,22 +237,18 @@ class FilmExportService : Service() {
             update(task, task.progress.saving())
             val saved = withContext(Dispatchers.IO) {
                 val g = gain
+                val source = Uri.parse(req.sourceUri)
                 val pick: Uri? = if (req.hdr && g != null) {
                     FilmExport.saveUltraHdr444(
                         applicationContext, output, g, gainW, gainH, req.fileName(),
-                        exifSource = Uri.parse(req.sourceUri),
-                    ) ?: FilmExport.saveJpeg444(applicationContext, output, req.fileName())
+                        exifSource = source,
+                    ) ?: FilmExport.saveJpeg444(applicationContext, output, req.fileName(), exifSource = source)
                 } else {
-                    FilmExport.saveJpeg444(applicationContext, output, req.fileName())
+                    FilmExport.saveJpeg444(applicationContext, output, req.fileName(), exifSource = source)
                 }
                 pick?.also { uri ->
                     // Metadata failure must not mark a committed photo as unsaved.
                     runCatching {
-                        val source = Uri.parse(req.sourceUri)
-                        // Ultra HDR 已在 assemble 前把 Exif 写进主图；事后再写会让 MPF 偏移失效
-                        if (!(req.hdr && g != null)) {
-                            ImageUtils.inheritExif(applicationContext, source, uri, output.width, output.height)
-                        }
                         // Ultra HDR 同理：FilmTag 会往文件里插 XMP 段，破坏 MPF 偏移
                         if (req.params.mark && !(req.hdr && g != null)) {
                             FilmTag.write(applicationContext, uri, req.engine, req.look, req.params, source)

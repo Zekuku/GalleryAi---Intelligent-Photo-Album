@@ -1,12 +1,15 @@
 package com.galleryai.composition.util
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.exifinterface.media.ExifInterface
 import com.galleryai.composition.ranking.SourceImageMeta
 import java.io.OutputStream
 
@@ -459,50 +462,18 @@ object ImageUtils {
         outHeight: Int,
     ): Boolean {
         return try {
-            // 源:读流构建(不持有写句柄);构造完成或构造失败都要关闭读流
-            val srcInput = context.contentResolver.openInputStream(sourceUri) ?: return false
-            val src = try {
-                androidx.exifinterface.media.ExifInterface(srcInput)
-            } finally {
-                srcInput.close()
-            }
-            // 目标:androidx ExifInterface 只支持 InputStream/FileDescriptor 构造,
-            // 走 openFileDescriptor("rw") 拿可写句柄,saveAttributes() 原位回写
-            val pfd = context.contentResolver.openFileDescriptor(destUri, "rw")
-                ?: return false
-            try {
-                val dst = androidx.exifinterface.media.ExifInterface(pfd.fileDescriptor)
-                for (tag in EXIF_INHERIT_TAGS) {
-                    src.getAttribute(tag)?.let { dst.setAttribute(tag, it) }
-                }
-                // 覆写:几何已烘焙进像素,方向恒为 1(不旋转);
-                // 尺寸标记改为导出后的实际宽高
-                dst.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, "1")
-                dst.setAttribute(
-                    androidx.exifinterface.media.ExifInterface.TAG_IMAGE_WIDTH, outWidth.toString()
-                )
-                dst.setAttribute(
-                    androidx.exifinterface.media.ExifInterface.TAG_IMAGE_LENGTH, outHeight.toString()
-                )
-                // saveAttributes 必须在写句柄关闭前调用,故用 try/finally 兜底关闭
-                // 而非 .use(.use 在块尾立即关闭,语义上等价,这里显式 close 更直观)
-                dst.saveAttributes()
+            val src = readExif(context, sourceUri) ?: return false
+            context.contentResolver.openFileDescriptor(destUri, "rw")?.use {
+                copyExif(src, ExifInterface(it.fileDescriptor), outWidth, outHeight)
                 true
-            } finally {
-                // 成功/失败(含 ExifInterface 构造抛异常)都释放写句柄
-                pfd.close()
-            }
+            } ?: false
         } catch (_: Exception) {
             false
         }
     }
 
     /**
-     * 与 [inheritExif] 同一套标签与覆写规则,但作用在**本地文件**上。
-     *
-     * 用途：Ultra HDR 导出必须在拼装 MPF 之前就把 Exif 写进主图 JPEG ——
-     * MPF 里的偏移/长度是按主图字节数算的，事后再往 MediaStore 的图里插 Exif
-     * 会让增益图定位整体偏移（实测 1207 字节），显示端读不到增益图。
+     * 写入尚未发布的 JPEG。Ultra HDR 需要在组装 MPF 之前写入，以保持增益图文件偏移。
      */
     fun inheritExifToFile(
         context: Context,
@@ -510,26 +481,52 @@ object ImageUtils {
         file: java.io.File,
         outWidth: Int,
         outHeight: Int,
+        includeOriginalLocation: Boolean = false,
     ): Boolean {
         return try {
-            val srcInput = context.contentResolver.openInputStream(sourceUri) ?: return false
-            val src = try {
-                androidx.exifinterface.media.ExifInterface(srcInput)
-            } finally {
-                srcInput.close()
-            }
-            val dst = androidx.exifinterface.media.ExifInterface(file)
-            for (tag in EXIF_INHERIT_TAGS) {
-                src.getAttribute(tag)?.let { dst.setAttribute(tag, it) }
-            }
-            dst.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, "1")
-            dst.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_WIDTH, outWidth.toString())
-            dst.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_LENGTH, outHeight.toString())
-            dst.saveAttributes()
+            val useMediaLocation = includeOriginalLocation && sourceUri.authority == MediaStore.AUTHORITY
+            val original = if (useMediaLocation) readOriginalMediaExif(context, sourceUri) else null
+            val src = original ?: readExif(context, sourceUri) ?: return false
+            copyExif(src, ExifInterface(file), outWidth, outHeight, copyLocation = !useMediaLocation || original != null)
             true
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun readExif(context: Context, source: Uri): ExifInterface? =
+        context.contentResolver.openInputStream(source)?.use { ExifInterface(it) }
+
+    private fun readOriginalMediaExif(context: Context, source: Uri): ExifInterface? {
+        if (context.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        // 普通 MediaStore 流里的 GPS 可能已被擦成 0,0，不能当作原始定位写回。
+        return try {
+            readExif(context, MediaStore.setRequireOriginal(source))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun copyExif(
+        src: ExifInterface,
+        dst: ExifInterface,
+        outWidth: Int,
+        outHeight: Int,
+        copyLocation: Boolean = true,
+    ) {
+        for (tag in EXIF_INHERIT_TAGS) {
+            if (copyLocation || !tag.startsWith("GPS")) {
+                src.getAttribute(tag)?.let { dst.setAttribute(tag, it) }
+            }
+        }
+        dst.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+        dst.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, outWidth.toString())
+        dst.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, outHeight.toString())
+        dst.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, outWidth.toString())
+        dst.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, outHeight.toString())
+        dst.saveAttributes()
     }
 
     /**
@@ -537,28 +534,41 @@ object ImageUtils {
      * 方向与宽高不在此列(导出时由 [inheritExif] 强制覆写)。
      */
     private val EXIF_INHERIT_TAGS = listOf(
-        androidx.exifinterface.media.ExifInterface.TAG_DATETIME,
-        androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL,
-        androidx.exifinterface.media.ExifInterface.TAG_MAKE,
-        androidx.exifinterface.media.ExifInterface.TAG_MODEL,
-        androidx.exifinterface.media.ExifInterface.TAG_LENS_MODEL,
-        androidx.exifinterface.media.ExifInterface.TAG_ISO_SPEED_RATINGS,   // 感光度(即 ISO)
-        androidx.exifinterface.media.ExifInterface.TAG_F_NUMBER,
-        androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_TIME,
-        androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH,
-        androidx.exifinterface.media.ExifInterface.TAG_WHITE_BALANCE,
-        androidx.exifinterface.media.ExifInterface.TAG_FLASH,
-        androidx.exifinterface.media.ExifInterface.TAG_GPS_LATITUDE,
-        androidx.exifinterface.media.ExifInterface.TAG_GPS_LATITUDE_REF,
-        androidx.exifinterface.media.ExifInterface.TAG_GPS_LONGITUDE,
-        androidx.exifinterface.media.ExifInterface.TAG_GPS_LONGITUDE_REF,
-        androidx.exifinterface.media.ExifInterface.TAG_GPS_ALTITUDE,
-        androidx.exifinterface.media.ExifInterface.TAG_GPS_ALTITUDE_REF,
-        androidx.exifinterface.media.ExifInterface.TAG_GPS_TIMESTAMP,
-        androidx.exifinterface.media.ExifInterface.TAG_GPS_DATESTAMP,
-        androidx.exifinterface.media.ExifInterface.TAG_EXPOSURE_BIAS_VALUE,  // 曝光补偿
-        androidx.exifinterface.media.ExifInterface.TAG_METERING_MODE,
-        androidx.exifinterface.media.ExifInterface.TAG_SCENE_CAPTURE_TYPE,
+        ExifInterface.TAG_DATETIME,
+        ExifInterface.TAG_DATETIME_ORIGINAL,
+        ExifInterface.TAG_DATETIME_DIGITIZED,
+        ExifInterface.TAG_OFFSET_TIME,
+        ExifInterface.TAG_OFFSET_TIME_ORIGINAL,
+        ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
+        ExifInterface.TAG_SUBSEC_TIME,
+        ExifInterface.TAG_SUBSEC_TIME_ORIGINAL,
+        ExifInterface.TAG_SUBSEC_TIME_DIGITIZED,
+        ExifInterface.TAG_MAKE,
+        ExifInterface.TAG_MODEL,
+        ExifInterface.TAG_LENS_MODEL,
+        ExifInterface.TAG_LENS_MAKE,
+        ExifInterface.TAG_LENS_SPECIFICATION,
+        ExifInterface.TAG_ISO_SPEED_RATINGS,   // 感光度(即 ISO)
+        ExifInterface.TAG_F_NUMBER,
+        ExifInterface.TAG_EXPOSURE_TIME,
+        ExifInterface.TAG_FOCAL_LENGTH,
+        ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,
+        ExifInterface.TAG_WHITE_BALANCE,
+        ExifInterface.TAG_FLASH,
+        ExifInterface.TAG_GPS_LATITUDE,
+        ExifInterface.TAG_GPS_LATITUDE_REF,
+        ExifInterface.TAG_GPS_LONGITUDE,
+        ExifInterface.TAG_GPS_LONGITUDE_REF,
+        ExifInterface.TAG_GPS_ALTITUDE,
+        ExifInterface.TAG_GPS_ALTITUDE_REF,
+        ExifInterface.TAG_GPS_TIMESTAMP,
+        ExifInterface.TAG_GPS_DATESTAMP,
+        ExifInterface.TAG_GPS_MAP_DATUM,
+        ExifInterface.TAG_GPS_PROCESSING_METHOD,
+        ExifInterface.TAG_GPS_H_POSITIONING_ERROR,
+        ExifInterface.TAG_EXPOSURE_BIAS_VALUE,  // 曝光补偿
+        ExifInterface.TAG_METERING_MODE,
+        ExifInterface.TAG_SCENE_CAPTURE_TYPE,
     )
 
     /**

@@ -7,6 +7,7 @@ import android.graphics.ColorSpace
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import com.galleryai.composition.util.ImageUtils
 import com.galleryai.hncs.HncsRaw
 import java.io.File
 
@@ -58,11 +59,7 @@ object FilmExport {
             if (!HncsRaw.encodeJpeg444(bitmap, quality, priTmp.absolutePath)) return null
             // Exif 必须在 assemble 之前写进主图：MPF 的长度/偏移按主图字节数计算，
             // 事后再插 Exif 会让增益图定位整体偏移。
-            if (exifSource != null) {
-                com.galleryai.composition.util.ImageUtils.inheritExifToFile(
-                    context, exifSource, priTmp, bitmap.width, bitmap.height,
-                )
-            }
+            inheritSourceExif(context, exifSource, priTmp, bitmap)
             if (!HncsRaw.encodeJpeg444(gmBmp, 90, gmTmp.absolutePath)) return null
             val icc = FilmIcc.of(bitmap)
             val merged = UltraHdrWriter.assemble(priTmp.readBytes(), gmTmp.readBytes(), icc)
@@ -87,7 +84,7 @@ object FilmExport {
             return commit(context, outTmp, displayName)
         } catch (t: Throwable) {
             android.util.Log.w("FilmExport", "UltraHDR 组装失败，回退 SDR", t)
-            return saveJpeg444(context, bitmap, displayName, quality)
+            return saveJpeg444(context, bitmap, displayName, quality, exifSource)
         } finally {
             priTmp.delete()
             gmTmp.delete()
@@ -126,45 +123,28 @@ object FilmExport {
         bitmap: Bitmap,
         displayName: String,
         quality: Int = QUALITY,
+        exifSource: Uri? = null,
     ): Uri? {
         val tmp = File(context.cacheDir, "film_export_${System.currentTimeMillis()}.jpg")
-        val encoded = HncsRaw.encodeJpeg444(bitmap, quality, tmp.absolutePath)
-        if (!encoded || !tmp.isFile || tmp.length() == 0L) {
-            tmp.delete()
-            return null
-        }
-        // 广色域成片（Display P3）必须带 ICC，否则查看器按 sRGB 解释、颜色整体变淡
-        val space = bitmap.colorSpace
-        if (space != null && space != ColorSpace.get(ColorSpace.Named.SRGB)) {
-            FilmIcc.of(space)?.let { tmp.writeBytes(UltraHdrWriter.withIcc(tmp.readBytes(), it)) }
-        }
         return try {
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                put(
-                    MediaStore.Images.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_PICTURES + "/GalleryAI",
-                )
-                put(MediaStore.Images.Media.IS_PENDING, 1)
+            if (!HncsRaw.encodeJpeg444(bitmap, quality, tmp.absolutePath)) return null
+            inheritSourceExif(context, exifSource, tmp, bitmap)
+            // Display P3 成片必须嵌入 ICC，查看器才能按正确色域解释。
+            val space = bitmap.colorSpace
+            if (space != null && space != ColorSpace.get(ColorSpace.Named.SRGB)) {
+                FilmIcc.of(space)?.let { tmp.writeBytes(UltraHdrWriter.withIcc(tmp.readBytes(), it)) }
             }
-            val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val resolver = context.contentResolver
-            val uri = resolver.insert(collection, values) ?: return null
-            var committed = false
-            try {
-                resolver.openOutputStream(uri)?.use { out ->
-                    tmp.inputStream().use { it.copyTo(out) }
-                } ?: return null
-                values.clear()
-                values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                committed = resolver.update(uri, values, null, null) > 0
-                if (committed) uri else null
-            } finally {
-                if (!committed) runCatching { resolver.delete(uri, null, null) }
-            }
+            commit(context, tmp, displayName)
         } finally {
             tmp.delete()
         }
+    }
+
+    private fun inheritSourceExif(context: Context, source: Uri?, file: File, bitmap: Bitmap) {
+        if (source == null) return
+        val copied = ImageUtils.inheritExifToFile(
+            context, source, file, bitmap.width, bitmap.height, includeOriginalLocation = true,
+        )
+        if (!copied) android.util.Log.w("FilmExport", "Cannot copy original EXIF")
     }
 }
