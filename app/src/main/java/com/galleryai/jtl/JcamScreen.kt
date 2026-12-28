@@ -331,6 +331,7 @@ internal fun JcamScreen(
                 exporting = export.running,
                 exportText = export.progressText,
                 progress = export.progress,
+                locationSource = uri,
                 onStartExport = ::startExport,
             )
         },

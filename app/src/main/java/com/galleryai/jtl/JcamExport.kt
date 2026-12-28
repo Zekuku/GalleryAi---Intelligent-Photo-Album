@@ -2,8 +2,10 @@ package com.galleryai.jtl
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.MediaStore
+import com.galleryai.composition.util.ImageUtils
 import com.galleryai.film.FilmEngines
 import com.galleryai.film.FilmTag
 import org.json.JSONObject
@@ -108,12 +110,42 @@ internal object JcamExport {
             sourceName = request.displayName,
             format = request.format.key,
         )
-        return save(context, name, file, extension, mime, info, beforePublish)
+        val width = event.getInt("width")
+        val height = event.getInt("height")
+        // JPEG supports ExifInterface writes. TIFF and DNG reuse the same EXIF in their TIFF directories.
+        val captureExif = if (extension == "jpg") {
+            inheritCaptureExif(context, request.uri, file, width, height)
+            null
+        } else {
+            tiffCaptureExif(context, request.uri, width, height)
+        }
+        return save(context, name, file, extension, mime, info, captureExif, beforePublish)
+    }
+
+    private fun inheritCaptureExif(context: Context, source: Uri, file: File, width: Int, height: Int): Boolean {
+        val copied = ImageUtils.inheritExifToFile(
+            context, source, file, width, height, includeOriginalLocation = true,
+        )
+        if (!copied) android.util.Log.w("FilmExport", "Cannot copy original JTL EXIF")
+        return copied
+    }
+
+    private fun tiffCaptureExif(context: Context, source: Uri, width: Int, height: Int): ByteArray? {
+        val jpeg = File.createTempFile("jtl-exif-", ".jpg", context.cacheDir)
+        val pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        try {
+            jpeg.outputStream().use { check(pixel.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
+            if (!inheritCaptureExif(context, source, jpeg, width, height)) return null
+            return JtlXmpWriter.readExifTiff(jpeg)
+        } finally {
+            pixel.recycle()
+            jpeg.delete()
+        }
     }
 
     private fun save(
         context: Context, name: String, file: File, extension: String, mime: String,
-        info: FilmTag.Info, beforePublish: () -> Unit,
+        info: FilmTag.Info, captureExif: ByteArray?, beforePublish: () -> Unit,
     ): Uri {
         val resolver = context.contentResolver
         val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -128,7 +160,7 @@ internal object JcamExport {
         try {
             checkNotNull(resolver.openOutputStream(item)).buffered().use { output ->
                 if (extension == "jpg") JtlXmpWriter.writeJpeg(file, output, packet)
-                else JtlXmpWriter.writeTiff(file, output, packet)
+                else JtlXmpWriter.writeTiff(file, output, packet, captureExif)
             }
             beforePublish()
             val publish = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }

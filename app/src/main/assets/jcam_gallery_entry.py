@@ -373,7 +373,7 @@ def _export_fast(eng_inst, photo, grade, controls, directory, progress, cancelle
             target.unlink(missing_ok=True)
             raise ValueError("原文件已改变，未保存成片。")
         progress(100, 100)
-        return ("jpeg", target)
+        return ("jpeg", target, width, height)
 
     if fmt == "dng":
         target = Path(directory) / "render.pixels"
@@ -452,7 +452,7 @@ def _export_fast(eng_inst, photo, grade, controls, directory, progress, cancelle
         target = Path(directory) / "render.tif"
         os.replace(temp, target)
         progress(100, 100)
-        return ("tiff", target)
+        return ("tiff", target, width, height)
 
 
 def _worker_fast(in_path):
@@ -576,9 +576,9 @@ def _worker_fast(in_path):
                 if res[0] == "dng":
                     mobile.send("exported", id=serial, profile=mode, pixels=res[1].name, width=res[2], height=res[3])
                 elif res[0] == "jpeg":
-                    mobile.send("exported", id=serial, profile=mode, jpeg=res[1].name)
+                    mobile.send("exported", id=serial, profile=mode, jpeg=res[1].name, width=res[2], height=res[3])
                 else:
-                    mobile.send("exported", id=serial, profile=mode, tiff=res[1].name)
+                    mobile.send("exported", id=serial, profile=mode, tiff=res[1].name, width=res[2], height=res[3])
                 continue
 
             photo_id = id(photo)
