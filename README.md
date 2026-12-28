@@ -80,6 +80,8 @@ VISION_API_KEY=你的Key ./gradlew :app:assembleDebug
 
 原生侧只保留 `app/src/main/cpp/thirdparty/jpegbuild/libjpeg.a`（libraw 链接所需）与其配置头；CMake 的中间产物（`.o`、`CMakeCache.txt`、`.ninja_*`）不入库，需要时按 `thirdparty/` 下的源码重新构建。
 
+如需启用 JTL，可用 `python tools/film/prepare_jcam_runtime.py <官方 APK>` 从 GalleryAI 6.0.0（302）或 JCam 0.14.0-beta 的 APK 准备本地运行库。脚本会校验输入 APK，输出到 `local-jcam-runtime/`。GalleryAI 的构建会一并打包 Python、OpenBLAS 等依赖。
+
 ### GT 8 Pro / 一加 15T 的 RAW 显影
 
 GT 8 Pro 支持主摄、超广角和长焦，一加 15T 支持主摄和长焦。显影预览和导出会用原片的内嵌色彩校准，把线性像素转换到同镜头的 Find X8 相机空间，再用 Find X8 的 Adobe Standard 进入所选显影引擎。配置库中匹配原片的 DCP 优先使用。

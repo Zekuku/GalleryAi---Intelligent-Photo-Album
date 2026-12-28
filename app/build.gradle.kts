@@ -135,6 +135,16 @@ android {
         sourceSets.getByName("androidTest").assets.srcDir("src/test/resources/film")
     }
     if (hasJcamRuntime && !verifyX86) {
+        // libjtlrunner loads some dependencies by absolute path, so AAR dependency resolution cannot find them.
+        val native = jcamRuntime.resolve("jniLibs/arm64-v8a")
+        val missing = listOf(
+            "libjtlrunner.so", "libjtlfortran.so", "libjcamortcore.so", "libopenblas.so",
+            "libpython3.10.so", "libcrypto_python.so", "libssl_python.so", "libsqlite3_python.so",
+            "libjpeg_chaquopy.so", "libfreetype.so", "libpng16.so",
+        ).filterNot { native.resolve(it).isFile }
+        check(missing.isEmpty()) {
+            "Incomplete JTL runtime: ${missing.joinToString()}. Run tools/film/prepare_jcam_runtime.py with the original APK."
+        }
         sourceSets.getByName("main").apply {
             assets.directories.add(jcamRuntime.resolve("assets").path)
             jniLibs.directories.add(jcamRuntime.resolve("jniLibs").path)
