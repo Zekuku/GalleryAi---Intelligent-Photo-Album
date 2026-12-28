@@ -192,7 +192,9 @@ internal class LeicaM9Look private constructor(
     /** Single-pass M9 AWB bridged under the source's fixed scene white (`asShot`). */
     fun solveAuto(
         source: DcpProfile, camMul: FloatArray, awb: LeicaM9WhiteBalance, samples: ShortArray,
-        gain: Float, bv: Int, isCancelled: () -> Boolean,
+        gain: Float, bv: Int,
+        convertSource: ((FloatArray) -> Unit)? = null,
+        isCancelled: () -> Boolean,
     ): AutoWhite {
         val pairCount = 19 * 29
         require(samples.isNotEmpty() && samples.size % (pairCount * 6) == 0)
@@ -200,6 +202,7 @@ internal class LeicaM9Look private constructor(
         val windowSize = samples.size / (pairCount * 2)
         val pixelsPerWindow = windowSize / 3
         val transformed = FloatArray(samples.size) { (samples[it].toInt() and 0xffff) / 65535f }
+        convertSource?.invoke(transformed)
         val blocks = DoubleArray(20 * 30 * 3)
         val white = LeicaDcpBridge.cameraWhite(source, camMul)
         val bridge = LeicaDcpBridge.create(

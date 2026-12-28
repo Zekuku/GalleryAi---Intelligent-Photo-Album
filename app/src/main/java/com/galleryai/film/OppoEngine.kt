@@ -99,6 +99,7 @@ object OppoEngine {
         kernel: Int = OppoKernel.KERNEL_BOX,
         /** 原生线性解码为留出白平衡去马赛克净空而整体除以的倍率，需在此乘回以对齐实际曝光。 */
         linearHeadroom: Float = 1f,
+        sourceWorker: (() -> ((FloatArray, Int) -> Unit))? = null,
     ): Bitmap {
         val look = load(context)
         val target = DcpParser.parseAsset(context, TARGET_DCP_ASSET, "oppo_x9u_wide")
@@ -114,16 +115,18 @@ object OppoEngine {
             Front(LeicaDcpBridge.create(source, mapping, white), ccm, look, k, luxBlend)
         }
 
+        val conversion = sourceWorker?.let { ThreadLocal.withInitial(it) }
         fun loadRows(top: Int, rows: Int, buf: FloatArray) {
             val base = top * width * 3
             for (i in 0 until rows * width * 3) buf[i] = (cam[base + i].toInt() and 0xFFFF) / 65535f
+            conversion?.get()?.invoke(buf, rows * width)
         }
 
         // Step 2：TriggerBIN —— 对 code 图每 8 行 8 列取一点做 AEC 统计
         val weights = if (controls.lmt in 0..5) {
             FloatArray(6).also { it[controls.lmt] = 1f }
         } else {
-            lmtWeights(look, cam, width, height, fronts.get()!!)
+            lmtWeights(look, cam, width, height, fronts.get()!!, conversion?.get())
         }
         if (isCancelled()) throw CancellationException("胶片渲染已取消")
         val lut = OppoKernel.composeBasicTone(
@@ -315,7 +318,10 @@ object OppoEngine {
      * TriggerBIN 的 AEC 统计（`render` 的 lmt=auto 支路）：code 图 `[::8, ::8]` 反解线性，
      * BT.601 亮度的均值、97% 以上的亮部均值、30% 以下的暗部均值。
      */
-    private fun lmtWeights(look: OppoLook, cam: ShortArray, width: Int, height: Int, front: Front): FloatArray {
+    private fun lmtWeights(
+        look: OppoLook, cam: ShortArray, width: Int, height: Int, front: Front,
+        convertSource: ((FloatArray, Int) -> Unit)?,
+    ): FloatArray {
         val sw = (width + 7) / 8
         val sh = (height + 7) / 8
         val ys = FloatArray(sw * sh)
@@ -328,6 +334,7 @@ object OppoEngine {
                 buf[i * 3 + 1] = (cam[o + 1].toInt() and 0xFFFF) / 65535f
                 buf[i * 3 + 2] = (cam[o + 2].toInt() and 0xFFFF) / 65535f
             }
+            convertSource?.invoke(buf, sw)
             front.run(buf, sw)
             for (i in 0 until sw) {
                 val r = OppoKernel.decodeMain(buf[i * 3], look.builtin)

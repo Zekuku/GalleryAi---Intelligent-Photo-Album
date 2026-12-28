@@ -228,17 +228,22 @@ class FilmViewModel @Inject constructor(
         withContext(Dispatchers.IO) {
             val local = rawFileFor(uri)
             val guess = DcpCatalog.guessLens(context, uri, local)
-            val resolved = FilmSourceDcp.resolve(context, guess, profileCache)
+            val resolved = FilmSourceDcp.resolve(context, guess, local, profileCache)
             val imported = (resolved as? FilmSourceDcp.Imported)?.selected
+            val bridged = resolved as? FilmSourceDcp.Bridged
             val prof = resolved.profile
             val src = resolved.source
-            val session = FilmSession(local.absolutePath, prof)
+            val session = FilmSession(local.absolutePath, prof, bridged?.bridge)
             val p = session.prepare(edge, correctDng = lensCorrection)
             val cameraName = guess.bodyLabel ?: guess.camera.ifBlank { guess.uniqueCameraModel }
             val info = SourceInfo(
                 bodyLabel = cameraName.ifBlank { null },
                 cameraName = cameraName,
-                lensTitle = if (guess.lens != DcpLens.UNKNOWN) guess.lens.label else "镜头未识别",
+                lensTitle = when {
+                    bridged != null -> "${bridged.route.lens.display.label} · Find X8 中转"
+                    guess.lens != DcpLens.UNKNOWN -> guess.lens.label
+                    else -> "镜头未识别"
+                },
                 focal35 = guess.focal35,
                 dcpName = prof.name,
                 width = p.width,

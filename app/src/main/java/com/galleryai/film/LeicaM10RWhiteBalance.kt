@@ -307,6 +307,7 @@ internal class LeicaM10RWhiteBalance(bytes: ByteArray) {
         samples: ShortArray,
         exposureGain: Float,
         bv: Int,
+        convertSource: ((FloatArray) -> Unit)? = null,
         cancelled: () -> Boolean,
     ): Balance {
         require(samples.size >= 4096 * 3 && samples.size % (4096 * 3) == 0) {
@@ -320,6 +321,7 @@ internal class LeicaM10RWhiteBalance(bytes: ByteArray) {
             look.adobe.illuminant1Kelvin, look.adobe.illuminant2Kelvin,
         )
         val transformed = FloatArray(samples.size) { (samples[it].toInt() and 0xFFFF) / 65535f }
+        convertSource?.invoke(transformed)
         val bridge = LeicaDcpBridge.create(
             source, look.adobe, sceneWhite, targetScale = adobeNeutral, iterativeInverseRounds = 24,
         )

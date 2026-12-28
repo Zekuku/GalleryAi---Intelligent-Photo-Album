@@ -80,6 +80,14 @@ VISION_API_KEY=你的Key ./gradlew :app:assembleDebug
 
 原生侧只保留 `app/src/main/cpp/thirdparty/jpegbuild/libjpeg.a`（libraw 链接所需）与其配置头；CMake 的中间产物（`.o`、`CMakeCache.txt`、`.ninja_*`）不入库，需要时按 `thirdparty/` 下的源码重新构建。
 
+### GT 8 Pro / 一加 15T 的 RAW 显影
+
+GT 8 Pro 支持主摄、超广角和长焦，一加 15T 支持主摄和长焦。显影预览和导出会用原片的内嵌色彩校准，把线性像素转换到同镜头的 Find X8 相机空间，再用 Find X8 的 Adobe Standard 进入所选显影引擎。配置库中匹配原片的 DCP 优先使用。
+
+在本地安装 `numpy` 和 `tifffile` 后，运行 `python tools/film/prepare_realme_bridge.py --help` 查看参数。用 `--oppo` 指定 Find X8 的三份 Adobe Standard DCP 和三个镜头的 DNG（命名为 `main.dng`、`ultrawide.dng`、`tele.dng`），用 `--main`、`--ultrawide`、`--tele` 指定 GT 8 Pro 的三个镜头样张。可同时传入 `--oneplus-main`、`--oneplus-tele` 准备一加 15T 两个镜头的备用色彩表。
+
+脚本只提取校准标签和复制 DCP，输出到 git 忽略的 `app/src/main/assets/film/`。各显影引擎的 Look 资产仍按上表准备。徕卡 L-Log 的自备 `.cube` 可用 `tools/llog/convert_luts.py` 转换。
+
 ---
 
 ## 项目结构

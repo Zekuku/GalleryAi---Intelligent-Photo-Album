@@ -192,10 +192,11 @@ class FilmExportService : Service() {
             var gainW = 0
             var gainH = 0
             val output = withContext(Dispatchers.Default) {
-                val profile = req.snapshotFile()
+                val bridged = FilmSourceDcp.loadBridge(applicationContext, File(req.rawPath), req.dcpSource)
+                val profile = bridged?.profile ?: req.snapshotFile()
                     ?.let { DcpParser.parse(it.readBytes(), "user_${it.nameWithoutExtension}") }
                     ?: FilmSourceDcp.load(applicationContext, req.dcpSource, req.engineId)
-                val session = FilmSession(req.rawPath, profile)
+                val session = FilmSession(req.rawPath, profile, bridged?.bridge)
                 try {
                     // 与预览同一口径：DNG 镜头增益表默认不应用（AnyCam 电脑端如此），
                     // 否则导出会比预览/电脑端整体偏亮。
@@ -424,13 +425,15 @@ class FilmExportService : Service() {
          */
         private fun resolveDcp(context: Context, raw: String?, rawPath: String, sourceUri: String): String {
             if (raw != null) {
-                if (raw.startsWith("snapshot:") || raw.startsWith("asset:") || raw.startsWith("file:")) return raw
+                if (raw.startsWith("snapshot:") || raw.startsWith("asset:") || raw.startsWith("file:") ||
+                    EmbeddedRawBridge.fromExportKey(raw) != null
+                ) return raw
                 val f = File(raw)
                 if (f.isFile) return "file:${f.absolutePath}"
                 android.util.Log.w("FilmExport", "dcp=$raw 不是 snapshot:/asset:/file:，也不是存在的文件；改用自动匹配")
             }
             val guess = DcpCatalog.guessLens(context, Uri.parse(sourceUri), File(rawPath))
-            return FilmSourceDcp.resolve(context, guess).source
+            return FilmSourceDcp.resolve(context, guess, File(rawPath), stage = "export").source
         }
 
         private const val K_RAW = "raw"

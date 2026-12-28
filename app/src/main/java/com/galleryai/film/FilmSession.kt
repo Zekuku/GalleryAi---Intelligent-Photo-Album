@@ -29,10 +29,12 @@ import kotlin.math.roundToInt
  * 伪逆迭代 16 → 8 轮：ΔE00 p95 仅 +0.2（肉眼不可见），耗时再降约 40%；
  * 由 [FilmEngineParams.fast] 控制，可关回 16 轮保原始效果。
  */
-class FilmSession(
+class FilmSession internal constructor(
     private val rawPath: String,
     private val profile: DcpProfile,
+    private val embeddedBridge: EmbeddedRawBridge?,
 ) {
+    constructor(rawPath: String, profile: DcpProfile) : this(rawPath, profile, null)
 
     data class Prepared(
         val width: Int,
@@ -55,6 +57,13 @@ class FilmSession(
     /** 大师模式的引导滤波核（0 = 矩形窗，1 = 二项式级联高斯）。 */
     var oppoKernel = OppoKernel.KERNEL_BOX
     private var linearHeadroom = 1f
+    private var embeddedCalibration: EmbeddedRawBridge.Calibration? = null
+
+    private fun sourceConverter() = embeddedCalibration?.worker(linearHeadroom)
+
+    private fun convertSamples(samples: FloatArray) {
+        sourceConverter()?.invoke(samples, samples.size / 3)
+    }
     private var m9Samples: ShortArray? = null
     private var typ240Samples: ShortArray? = null
     private var m10rSamples: ShortArray? = null
@@ -128,7 +137,11 @@ class FilmSession(
         m10rAutoCache = null
         require(width > 0 && height > 0) { "解码尺寸异常 ${width}x$height" }
 
-        activeProfile = DngMetadata.read(rawPath)?.applyTo(profile) ?: profile
+        embeddedCalibration = embeddedBridge?.calibrate(camMul)
+        embeddedCalibration?.let { camMul = it.camMul }
+        activeProfile = if (embeddedCalibration == null) {
+            DngMetadata.read(rawPath)?.applyTo(profile) ?: profile
+        } else profile
         val calib = DcpCalibration.build(activeProfile, camMul, 1f, DcpCalibration.FmPolicy.BLEND_BY_CCT)
         val p = Prepared(
             width = width,
@@ -174,7 +187,8 @@ class FilmSession(
                 }
             }
         }
-        return FilmSession(rawPath, activeProfile).also {
+        return FilmSession(rawPath, activeProfile, embeddedBridge).also {
+            it.embeddedCalibration = embeddedCalibration
             it.activeProfile = activeProfile
             it.cam = pixels
             it.width = thumbWidth
@@ -374,6 +388,7 @@ class FilmSession(
                 gainSink = gainSink,
                 kernel = oppoKernel,
                 linearHeadroom = linearHeadroom,
+                sourceWorker = embeddedCalibration?.let { calibration -> { calibration.worker(linearHeadroom) } },
             )
         }
         FilmEngines.Body.ARRI -> {
@@ -436,7 +451,10 @@ class FilmSession(
                 data, activeProfile, camMul, kScene, ppClip, opts,
                 cacheDir = context.cacheDir, latticeN = lutN,
             )
-            val pixels = fotuEng.renderImage(camera, width, height, opts, isCancelled, onProgress)
+            val pixels = fotuEng.renderImage(
+                camera, width, height, opts, isCancelled, onProgress,
+                sourceWorker = embeddedCalibration?.let { calibration -> { calibration.worker(linearHeadroom) } },
+            )
             if (!fastSpatialSkip) {
                 FilmEdgeFringe.apply(pixels, width, height, isCancelled)
                 if (chromaDenoiseRadius > 0 && !opts.grain) {
@@ -452,7 +470,7 @@ class FilmSession(
     ): LeicaM9Look.AutoWhite {
         m9AutoCache?.takeIf { it.ev == ev }?.let { return it.balance }
         val samples = checkNotNull(m9Samples) { "缺少 M9 自动白平衡 RAW 取样" }
-        val balance = look.solveAuto(activeProfile, camMul, awb, samples, sceneExposureGain(ev), meterBv, isCancelled)
+        val balance = look.solveAuto(activeProfile, camMul, awb, samples, sceneExposureGain(ev), meterBv, ::convertSamples, isCancelled)
         android.util.Log.i("Film", "m9Auto bv=$meterBv xy=${balance.point}")
         m9AutoCache = M9AutoCache(ev, balance)
         return balance
@@ -466,7 +484,7 @@ class FilmSession(
     ): LeicaM240WhiteBalance.Balance {
         typ240AutoCache?.takeIf { it.ev == ev }?.let { return it.balance }
         val samples = checkNotNull(typ240Samples) { "缺少 Typ 240 自动白平衡 RAW 取样" }
-        return awb.solve(activeProfile, camMul, look, samples, sceneExposureGain(ev - BE_M240), meterBv, cancelled)
+        return awb.solve(activeProfile, camMul, look, samples, sceneExposureGain(ev - BE_M240), meterBv, ::convertSamples, cancelled)
             .also {
                 android.util.Log.i("Film", "typ240Auto bv=$meterBv xy=${it.point.x},${it.point.y} q8=(${it.point.red},${it.point.blue})")
                 typ240AutoCache = Typ240AutoCache(ev, it)
@@ -478,7 +496,7 @@ class FilmSession(
     ): LeicaM10RWhiteBalance.Balance {
         m10rAutoCache?.takeIf { it.ev == ev }?.let { return it.balance }
         val samples = checkNotNull(m10rSamples) { "缺少 M10-R 自动白平衡 RAW 取样" }
-        return awb.solve(activeProfile, camMul, look, samples, sceneExposureGain(ev - BE_M10R), meterBv, cancelled)
+        return awb.solve(activeProfile, camMul, look, samples, sceneExposureGain(ev - BE_M10R), meterBv, ::convertSamples, cancelled)
             .also {
                 android.util.Log.i("Film", "m10rAuto bv=$meterBv xy=${it.point.x},${it.point.y} q8=(${it.point.red},${it.point.blue})")
                 m10rAutoCache = M10rAutoCache(ev, it)
@@ -561,6 +579,7 @@ class FilmSession(
             val futures = (0 until workers).map {
                 pool.submit {
                     val render = createRenderer()
+                    val convert = sourceConverter()
                     val buf = FloatArray(bandRows * width * 3)
                     val hdr = if (gainSink != null) FloatArray(bandRows * width * 3) else null
                     while (true) {
@@ -573,6 +592,7 @@ class FilmSession(
                         val count = rows * width
                         val offset = start * 3
                         for (i in 0 until count * 3) buf[i] = (camera[offset + i].toInt() and 0xffff) / 65535f
+                        convert?.invoke(buf, count)
                         render(buf, count, gain, hdr)
                         for (i in 0 until count) pixels[start + i] = toArgb(buf, i * 3)
                         if (hdr != null) gmRows[round] = gainBand(buf, hdr, rows, width, gmW)
@@ -642,6 +662,7 @@ class FilmSession(
         // 去饱和拉白的像素：紫边修复会在这些"半拉白"像素上误判，需要跳过
         val desatPixels = if (highlightDesat) java.util.BitSet(size) else null
         val chunk = FloatArray(minOf(CHUNK, size) * 3)
+        val convert = sourceConverter()
         var start = 0
         while (start < size) {
             if (isCancelled()) throw CancellationException("胶片渲染已取消")
@@ -659,6 +680,7 @@ class FilmSession(
                 chunk[i * 3 + 2] = b
                 if (highlightDesat) srcMax[i] = maxOf(r, maxOf(g, b))
             }
+            convert?.invoke(chunk, count)
             render(chunk, count, gain)
             for (i in 0 until count) {
                 if (highlightDesat && fadeHighlights(chunk, i * 3, srcMax[i])) desatPixels?.set(start + i)
@@ -704,6 +726,7 @@ class FilmSession(
         val buf = FloatArray(chunk * 3)
         val pp = FloatArray(chunk * 3)
         val out = FloatArray(chunk * 3)
+        val convert = sourceConverter()
 
         var start = from
         while (start < to) {
@@ -713,11 +736,16 @@ class FilmSession(
             for (i in 0 until count * 3) {
                 buf[i] = (cam[base + i].toInt() and 0xFFFF) / 65535f
             }
+            val input = if (convert == null) buf else {
+                buf.copyInto(pp, endIndex = count * 3)
+                convert(pp, count)
+                pp
+            }
             for (i in 0 until count) {
                 val o = i * 3
-                val r = buf[o]
-                val g = buf[o + 1]
-                val b = buf[o + 2]
+                val r = input[o]
+                val g = input[o + 1]
+                val b = input[o + 2]
                 pp[o] = m[0] * r + m[1] * g + m[2] * b
                 pp[o + 1] = m[3] * r + m[4] * g + m[5] * b
                 pp[o + 2] = m[6] * r + m[7] * g + m[8] * b

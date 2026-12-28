@@ -65,6 +65,7 @@ internal class FotuFilmEngine private constructor(
         options: FotuOptions,
         isCancelled: () -> Boolean = { false },
         onProgress: ((Float) -> Unit)? = null,
+        sourceWorker: (() -> ((FloatArray, Int) -> Unit))? = null,
     ): IntArray {
         val opts = options
         val haloModel = if (opts.halation) {
@@ -79,7 +80,7 @@ internal class FotuFilmEngine private constructor(
 
         val pixels = IntArray(w * h)
         if (haloModel == null && grainModel == null) {
-            renderFastParallel(camera, w, h, pixels, isCancelled, onProgress)
+            renderFastParallel(camera, w, h, pixels, isCancelled, onProgress, sourceWorker)
             return pixels
         }
 
@@ -88,12 +89,13 @@ internal class FotuFilmEngine private constructor(
         val dims = calib.hueSatDims
         val srgbHsm = calib.hueSatSrgbEncoded
 
+        val conversion = sourceWorker?.let { ThreadLocal.withInitial(it) }
+
         fun readPpAt(x: Int, y: Int, hsmOp: HueSatOp?, outPp: FloatArray) {
             val o = (y * w + x) * 3
-            val r = (camera[o].toInt() and 0xffff) / 65535f
-            val g = (camera[o + 1].toInt() and 0xffff) / 65535f
-            val b = (camera[o + 2].toInt() and 0xffff) / 65535f
-            FilmMath.mul(camToPp, r, g, b, outPp)
+            for (c in 0..2) outPp[c] = (camera[o + c].toInt() and 0xffff) / 65535f
+            conversion?.get()?.invoke(outPp, 1)
+            FilmMath.mulVec(camToPp, outPp, outPp)
             outPp[0] = outPp[0].coerceAtLeast(0f)
             outPp[1] = outPp[1].coerceAtLeast(0f)
             outPp[2] = outPp[2].coerceAtLeast(0f)
@@ -242,9 +244,11 @@ internal class FotuFilmEngine private constructor(
         pixels: IntArray,
         isCancelled: () -> Boolean,
         onProgress: ((Float) -> Unit)?,
+        sourceWorker: (() -> ((FloatArray, Int) -> Unit))?,
     ) {
         val size = w * h
-        val useNative = FilmNative.available
+        // The native path reads the original short buffer directly.
+        val useNative = sourceWorker == null && FilmNative.available
         val band = 1 shl 16
         val rounds = (size + band - 1) / band
         val workers = minOf(maxOf(Runtime.getRuntime().availableProcessors() - 1, 2), 6)
@@ -259,6 +263,7 @@ internal class FotuFilmEngine private constructor(
             val futures = (0 until workers).map {
                 pool.submit {
                     val buf = if (!useNative) FloatArray(band * 3) else null
+                    val convert = sourceWorker?.invoke()
                     while (true) {
                         if (isCancelled()) throw CancellationException("胶片渲染已取消")
                         val r = next.getAndIncrement()
@@ -281,6 +286,7 @@ internal class FotuFilmEngine private constructor(
                             localBuf[i * 3 + 1] = (camera[o + 1].toInt() and 0xffff) / 65535f
                             localBuf[i * 3 + 2] = (camera[o + 2].toInt() and 0xffff) / 65535f
                         }
+                        convert?.invoke(localBuf, count)
                         renderPixels(localBuf, count, localBuf)
                         for (i in 0 until count) pixels[start + i] = FilmSession.toArgb(localBuf, i * 3)
                         onProgress?.invoke(done.incrementAndGet().toFloat() / rounds)

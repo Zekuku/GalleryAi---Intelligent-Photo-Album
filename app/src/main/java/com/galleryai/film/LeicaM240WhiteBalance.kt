@@ -235,12 +235,14 @@ internal class LeicaM240WhiteBalance(bytes: ByteArray) {
         samples: ShortArray,
         exposureGain: Float,
         bv: Int,
+        convertSource: ((FloatArray) -> Unit)? = null,
         cancelled: () -> Boolean,
     ): Balance {
         require(samples.size >= 2700 && samples.size % 2700 == 0)
         if (cancelled()) throw CancellationException("已取消自动白平衡")
         val pixelsPerBlock = samples.size / 2700
         val linear = FloatArray(samples.size) { (samples[it].toInt() and 65535) / 65535f }
+        convertSource?.invoke(linear)
         val mapping = look.adobe
         val whiteScene = LeicaDcpBridge.cameraWhite(profile, camMul)
         val adobeNeutral = LeicaDcpBridge.neutralOfWhite(

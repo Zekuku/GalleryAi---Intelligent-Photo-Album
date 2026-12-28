@@ -9,6 +9,7 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import kotlin.math.roundToInt
 import kotlin.math.abs
 
@@ -150,21 +151,29 @@ object DcpParser {
         return parse(bytes, id)
     }
 
-    fun parse(bytes: ByteArray, id: String): DcpProfile {
-        require(bytes.size >= 8) { "DCP 过短：${bytes.size}B" }
+    fun parseEmbedded(file: File): DcpProfile = file.inputStream().use {
+        parse(it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.channel.size()), file.name)
+    }
+
+    fun parse(bytes: ByteArray, id: String): DcpProfile = parse(ByteBuffer.wrap(bytes), id)
+
+    private fun parse(buf: ByteBuffer, id: String): DcpProfile {
+        val size = buf.limit()
+        require(size >= 8) { "DCP 过短：${size}B" }
         val order = when {
-            bytes[0] == 'I'.code.toByte() && bytes[1] == 'I'.code.toByte() -> ByteOrder.LITTLE_ENDIAN
-            bytes[0] == 'M'.code.toByte() && bytes[1] == 'M'.code.toByte() -> ByteOrder.BIG_ENDIAN
+            buf[0] == 'I'.code.toByte() && buf[1] == 'I'.code.toByte() -> ByteOrder.LITTLE_ENDIAN
+            buf[0] == 'M'.code.toByte() && buf[1] == 'M'.code.toByte() -> ByteOrder.BIG_ENDIAN
             else -> throw IllegalArgumentException("不是 TIFF/DCP 容器（缺少 II/MM 头）")
         }
-        val buf = ByteBuffer.wrap(bytes).order(order)
+        buf.order(order)
         // 标准 TIFF 魔数是 42；这批 DCP 用的是 Adobe 私有的 "RC"（0x4352）容器，
         // 布局与 TIFF 完全一致（4 字节头 + IFD），只换了一个魔数——真机落地
         // 时先在这里踩过一次，故两种都收。
         val magic = buf.getShort(2).toInt() and 0xFFFF
         require(magic == 42 || magic == 0x4352) { "TIFF/DCP 魔数异常：$magic" }
         val ifdOffset = buf.getInt(4)
-        val entryCount = buf.getShort(ifdOffset).toInt() and 0xFFFF
+        require(ifdOffset in 8..size - 2) { "TIFF/DCP IFD 偏移无效" }
+        val entryCount = minOf(buf.getShort(ifdOffset).toInt() and 0xFFFF, (size - ifdOffset - 2) / 12)
 
         var uniqueModel = ""
         var profileName = ""
@@ -187,7 +196,6 @@ object DcpParser {
 
         for (i in 0 until entryCount) {
             val e = ifdOffset + 2 + i * 12
-            if (e + 12 > bytes.size) break
             val tag = buf.getShort(e).toInt() and 0xFFFF
             val type = buf.getShort(e + 2).toInt() and 0xFFFF
             val count = buf.getInt(e + 4)
@@ -199,10 +207,10 @@ object DcpParser {
                 TYPE_RATIONAL, TYPE_SRATIONAL -> 8
                 else -> 1
             }
-            val size = unit.toLong() * count
+            val byteCount = unit.toLong() * count
             // count*unit <= 4 时值内联在 4 字节字段里，否则该字段是偏移
-            val valueOffset = if (size <= 4) e + 8 else buf.getInt(e + 8)
-            if (valueOffset < 0 || valueOffset + size > bytes.size) continue
+            val valueOffset = if (byteCount <= 4) e + 8 else buf.getInt(e + 8)
+            if (valueOffset < 0 || valueOffset + byteCount > size) continue
 
             when (tag) {
                 TAG_UNIQUE_CAMERA_MODEL -> uniqueModel = readAscii(buf, valueOffset, count)

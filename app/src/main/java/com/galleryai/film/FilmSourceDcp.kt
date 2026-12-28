@@ -8,13 +8,9 @@ import com.galleryai.dcp.DcpProfile
 import java.io.File
 
 /**
- * 胶片显影的源端配置：只认这台机这支镜头自己的 Adobe Standard 标定。
- *
- * 双 DCP 桥的两端（以及单 DCP 引擎的前端）都是 Adobe 标定；源端换成 DNG 内嵌的厂商矩阵、
- * 或别的机型的 DCP，线性部分就不再对消，颜色没有界。所以这里只有两条路：
- *  1. 配置库里绑定到这台机 / 这支镜头的导入项；
- *  2. 内置资产里与机身、镜头都对得上的那一支。
- * 都没有就报 [Missing]，由页面引导用户导入，不做任何兜底。
+ * 显影优先使用与原片匹配的导入或内置 Adobe Standard。
+ * 两款已适配的手机还可先用内嵌校准把线性像素转换到 Find X8 的相机空间，
+ * 然后把同一支 Find X8 镜头的 Adobe Standard 传给显影引擎。
  */
 internal object FilmSourceDcp {
 
@@ -22,7 +18,7 @@ internal object FilmSourceDcp {
 
     sealed interface Resolved {
         val profile: DcpProfile
-        /** 导出服务用的来源串：`file:` 或 `asset:`。 */
+        /** 导出服务用的来源标识。 */
         val source: String
     }
 
@@ -33,6 +29,19 @@ internal object FilmSourceDcp {
 
     data class Builtin(val assetPath: String, override val profile: DcpProfile) : Resolved {
         override val source get() = "asset:$assetPath"
+    }
+
+    data class Bridged(
+        val route: EmbeddedRawBridge.Route,
+        override val profile: DcpProfile,
+        val bridge: EmbeddedRawBridge,
+    ) : Resolved {
+        override val source get() = route.exportKey
+    }
+
+    private fun openBridge(context: Context, raw: File, route: EmbeddedRawBridge.Route, stage: String): Bridged {
+        val (profile, bridge) = EmbeddedRawBridge.open(context, raw, route, stage)
+        return Bridged(route, profile, bridge)
     }
 
     /** 内置资产：机身 → (镜头 → 资产)。 */
@@ -62,18 +71,34 @@ internal object FilmSourceDcp {
         return body.second[guess.lens]
     }
 
-    fun resolve(context: Context, guess: DcpCatalog.LensGuess, cache: MutableMap<String, DcpProfile>? = null): Resolved {
+    fun resolve(
+        context: Context,
+        guess: DcpCatalog.LensGuess,
+        raw: File,
+        cache: MutableMap<String, DcpProfile>? = null,
+        stage: String = "preview",
+    ): Resolved {
         runCatching { FilmDcpStore.find(context, guess) }
             .onFailure { android.util.Log.w("Film", "Cannot read DCP library", it) }
             .getOrNull()?.let { return Imported(it) }
-        val asset = builtinAsset(guess)
+        builtinAsset(guess)?.let { asset ->
+            val profile = cache?.getOrPut(asset) { DcpParser.parseAsset(context, asset, asset) }
+                ?: DcpParser.parseAsset(context, asset, asset)
+            return Builtin(asset, profile)
+        }
+        val camera = EmbeddedRawBridge.cameraFor(guess.camera, guess.uniqueCameraModel)
             ?: throw Missing(missingMessage(guess))
-        val profile = cache?.getOrPut(asset) { DcpParser.parseAsset(context, asset, asset) }
-            ?: DcpParser.parseAsset(context, asset, asset)
-        return Builtin(asset, profile)
+        val route = EmbeddedRawBridge.Route(camera, EmbeddedRawBridge.detectLens(raw, camera))
+        return openBridge(context, raw, route, stage)
     }
 
-    /** 导出服务：按来源串重新读出配置。 */
+    fun loadBridge(context: Context, raw: File, source: String): Bridged? =
+        EmbeddedRawBridge.fromExportKey(source)?.let { route ->
+            require(EmbeddedRawBridge.detectLens(raw, route.camera) == route.lens) { "原片镜头与中转配置不匹配" }
+            openBridge(context, raw, route, "export")
+        }
+
+    /** 导出服务：按来源串重新读出 Adobe 配置。 */
     fun load(context: Context, source: String, engineId: String): DcpProfile = when {
         source.startsWith("file:") -> {
             val f = File(source.removePrefix("file:"))
