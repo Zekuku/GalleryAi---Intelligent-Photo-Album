@@ -150,9 +150,9 @@ android {
         // useLegacyPackaging=true 让 AGP 把 jniLibs 解压安装而非压缩驻留 APK。
         jniLibs {
             useLegacyPackaging = true
-            // 16 KB 页(2026-12-02):onnxruntime 的 AAR 里仍是 4 KB 对齐，且无法重链接，
-            // 这里改用 app/src/main/jniLibs 里重排过的同版本库，冲突时取这一份。
+            // 优先打包 app/src/main/jniLibs 中的 16 KB 版本；依赖的 AAR 可能仍带 4 KB 版本。
             pickFirsts += setOf(
+                "lib/arm64-v8a/libc++_shared.so",
                 "lib/arm64-v8a/libonnxruntime.so",
                 "lib/arm64-v8a/libonnxruntime4j_jni.so",
             )

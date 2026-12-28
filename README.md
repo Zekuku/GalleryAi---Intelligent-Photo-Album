@@ -72,7 +72,7 @@ VISION_API_KEY=你的Key ./gradlew :app:assembleDebug
 | LUT 拼图（34 个 PNG） | `feature/composition/src/main/assets/luts/` | 内置 LUT 不可用，`.cube` 导入功能不受影响 | 用 `tools/lut/` 下的 `scan_luts.py → make_shortlist.py → lut_pack.py → gen_kotlin.py` 从自有 LUT 库生成 |
 | NIMA 美学评分模型 | `.../assets/models/nima_mobilenetv2.onnx` | 跳过美学评分，构图评分照常 | 自行导出 MobileNetV2-NIMA 到 ONNX |
 | U²-Net 主体分割模型 | `.../assets/models/u2netp.onnx` | 跳过主体分割，构图评分照常 | U²-Net-lite（u2netp）转 ONNX |
-| 预编译原生库（onnxruntime 16 KB 重排版、`libc++_shared`、机型派生库） | `app/src/main/jniLibs/` | 回退到 AAR 自带的 4 KB 对齐库；个别机型特性不可用 | 从对应 AAR 提取，或用 `llvm-objcopy` 重排 16 KB 页对齐 |
+| 16 KB 预编译库（`libonnxruntime.so`、`libonnxruntime4j_jni.so`、`libc++_shared.so`） | `app/src/main/jniLibs/arm64-v8a/` | 依赖自带的 4 KB 库可能触发安卓兼容性提示 | 从同版本官方 APK 的 `lib/arm64-v8a/` 提取这三份库，用 `python tools/elf/align16k.py --check app/src/main/jniLibs/arm64-v8a` 检查 |
 | 显影 look 资产（ARRI / 富士 X100VI / anycam） | `app/src/main/assets/film/` | 对应胶片风格与机型引擎不可选，基础显影链路照常 | 从自有相机 look 库转换后按 `FilmEngineOrder` 的命名放入 |
 | 内置 LUT 拼图（app 模块 67 张） | `app/src/main/assets/luts/` | 调色面板内置 LUT 列表为空，`.cube` 导入不受影响 | 同 feature 模块，`gen_kotlin.py` 一起生成 |
 
